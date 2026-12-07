@@ -1,0 +1,16 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "client-connector",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-07",
+  "workers_dev": true,
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "client-connector",
+      // Replace database_id before the first remote deploy. Local wrangler accepts the placeholder.
+      "database_id": "00000000-0000-0000-0000-000000000001",
+      "migrations_dir": "migrations"
+    }
+  ]
+}
