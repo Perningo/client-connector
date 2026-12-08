@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 import { parseD1Json } from "../cli/d1";
-import { publishSql } from "../cli/statements";
+import { LIST_CLIENTS_SQL, publishSql } from "../cli/statements";
 import { prepareUpdate } from "../cli/validate";
 import { openDb } from "./sqlite";
 
@@ -31,10 +31,13 @@ describe("publish SQL", () => {
         summary: prepared.summary,
         body: prepared.body,
         hash: prepared.hash,
+        signature: "c2ln",
+        keyId: "ab".repeat(32),
         clientIds: ["chief"],
         createdAt: "2026-12-07T00:00:00.000Z",
       }),
     );
+    assert.equal(LIST_CLIENTS_SQL.includes("token_sha256"), false);
     const row = db.prepare("SELECT body, content_sha256 FROM updates").get() as { body: string; content_sha256: string };
     assert.equal(row.body, prepared.body);
     assert.equal(row.content_sha256, prepared.hash);

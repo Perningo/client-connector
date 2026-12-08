@@ -1,35 +1,46 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { sha256Hex } from "../src/auth";
+import { verifySignature, updateSignMaterial } from "../src/sign";
 import { many, one, parseArgs } from "./args";
 import { executeSql, type D1Call } from "./d1";
+import { DEFAULT_KEY_DIR, formatClientLine, generateKeypair, readPublicKey, signUpdate } from "./keys";
 import { ensureOperatorKey, requireOperatorKey } from "./operator-key";
 import {
   ACKS_SQL,
   HEALTH_SQL,
+  LIST_CLIENTS_SQL,
+  activeTokenCountSql,
   insertClientSql,
   mintTokenSql,
   publishSql,
+  registerKeySql,
   replaceAllowlistSql,
+  revokeTokenSql,
   selectClientSql,
   selectClientsSql,
+  selectKeySql,
   setPausedSql,
 } from "./statements";
 import { parseAccess, prepareUpdate, requireClientId, requireSlugList } from "./validate";
 
-const HELP = `Usage:
+const HELP = `Usage
   connector login
-  connector create-client --id <slug> --access updates|mailbox|both [--bot-label <slug> ...] [--routine <slug> ...] [--connector <slug> ...] [--local]
-  connector allow --id <slug> [--bot-label <slug> ...] [--routine <slug> ...] [--connector <slug> ...] [--local]
+  connector keygen [--out <folder>]
+  connector register-key [--out <folder>] [--local]
+  connector create-client --id <slug> --access updates|mailbox|both [--bot-label <slug>] [--routine <slug>] [--connector <slug>] [--local]
+  connector allow --id <slug> [--bot-label <slug>] [--routine <slug>] [--connector <slug>] [--local]
   connector mint-token --id <slug> [--local]
+  connector revoke-token --id <slug> [--local]
+  connector list-clients [--local]
   connector pause --id <slug> [--local]
   connector unpause --id <slug> [--local]
-  connector publish --version <1.2.3> --summary <text> --body-file <path> --client <slug> [--client <slug> ...] [--local]
+  connector publish --version 1.2.3 --summary <text> --body-file <path> --client <slug> [--client <slug>] [--out <folder>] [--local]
   connector acks [--local]
   connector health [--local]
 
-Add --local to use the wrangler dev database. Without --local, commands use the remote D1 database and need CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID.
-The operator key from login never leaves this computer. The Worker has no publish key.`;
+--local uses the practice database on this computer. Live commands use remote D1 and need CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID.
+The operator key and the signing private key stay on this computer.`;
 
 function callFrom(args: { local: boolean; persistTo?: string }): D1Call {
   return { local: args.local, persistTo: args.persistTo };
@@ -58,8 +69,62 @@ async function main(): Promise<void> {
 
   await requireOperatorKey();
   const call = callFrom(args);
-  const needsId = args.command === "create-client" || args.command === "allow" || args.command === "mint-token" || args.command === "pause" || args.command === "unpause";
+  const needsId =
+    args.command === "create-client" ||
+    args.command === "allow" ||
+    args.command === "mint-token" ||
+    args.command === "revoke-token" ||
+    args.command === "pause" ||
+    args.command === "unpause";
   const id = needsId ? requireClientId(one(args.flags, "id")) : undefined;
+
+  const keyDir = one(args.flags, "out") ?? DEFAULT_KEY_DIR;
+
+  if (args.command === "keygen") {
+    const result = await generateKeypair(keyDir);
+    console.log(result.created ? `Keypair created in ${keyDir}.` : `Keypair already exists in ${keyDir}.`);
+    console.log(`Key id ${result.keyId}`);
+    return;
+  }
+
+  if (args.command === "register-key") {
+    const key = await readPublicKey(keyDir);
+    await executeSql(registerKeySql({ keyId: key.keyId, publicKey: key.publicKey, createdAt: new Date().toISOString() }), call);
+    console.log(`Registered key ${key.keyId}.`);
+    return;
+  }
+
+  if (args.command === "revoke-token") {
+    const clientId = requireClientId(id);
+    const count = rows(await executeSql(activeTokenCountSql(clientId), call));
+    if (Number(count[0]?.n ?? 0) === 0) {
+      console.log(`No active token for ${clientId}.`);
+      return;
+    }
+    await executeSql(revokeTokenSql(clientId, new Date().toISOString()), call);
+    console.log(`Revoked the active token for ${clientId}.`);
+    return;
+  }
+
+  if (args.command === "list-clients") {
+    const list = rows(await executeSql(LIST_CLIENTS_SQL, call));
+    if (list.length === 0) {
+      console.log("No clients.");
+      return;
+    }
+    for (const row of list) {
+      console.log(
+        formatClientLine({
+          id: String(row.id),
+          access: String(row.access),
+          paused: Number(row.paused),
+          created_at: typeof row.created_at === "string" ? row.created_at : null,
+          last_used: typeof row.last_used === "string" ? row.last_used : null,
+        }),
+      );
+    }
+    return;
+  }
 
   if (args.command === "create-client") {
     const clientId = requireClientId(id);
@@ -139,6 +204,21 @@ async function main(): Promise<void> {
       if (row.access !== "updates" && row.access !== "both") throw new Error(`${clientId} cannot receive updates.`);
       if (Number(row.paused) !== 0) throw new Error(`${clientId} is paused.`);
     }
+    const signed = await signUpdate(keyDir, {
+      version: prepared.version,
+      summary: prepared.summary,
+      body: prepared.body,
+      clientIds,
+    });
+    const registered = rows(await executeSql(selectKeySql(signed.keyId), call));
+    if (registered.length === 0) throw new Error("The signing key is not registered.");
+    const publicKey = (await readPublicKey(keyDir)).publicKey;
+    const valid = await verifySignature(
+      publicKey,
+      signed.signature,
+      updateSignMaterial(prepared.version, prepared.summary, prepared.body, clientIds),
+    );
+    if (!valid) throw new Error("The update was rejected.");
     const updateId = randomUUID();
     await executeSql(
       publishSql({
@@ -147,6 +227,8 @@ async function main(): Promise<void> {
         summary: prepared.summary,
         body: prepared.body,
         hash: prepared.hash,
+        signature: signed.signature,
+        keyId: signed.keyId,
         clientIds,
         createdAt: new Date().toISOString(),
       }),

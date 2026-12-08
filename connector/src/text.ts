@@ -23,8 +23,8 @@ export function updateHashMaterial(version: string, summary: string, body: strin
   return `${version}\n${summary}\n${body}`;
 }
 
-export function itemHashMaterial(type: string, title: string, body: string): string {
-  return `${type}\n${title}\n${body}`;
+export function itemHashMaterial(type: string, to: string, title: string, body: string): string {
+  return `${type}\n${to}\n${title}\n${body}`;
 }
 
 export function normalizeNewlines(value: string): string {

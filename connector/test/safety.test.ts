@@ -15,9 +15,16 @@ async function source(): Promise<string> {
 describe("worker source", () => {
   test("does not publish updates and does not read an operator key", async () => {
     const text = await source();
-    assert.equal(text.includes("INSERT INTO updates"), false);
+    const verifyAt = text.indexOf("verifySignature");
+    const insertAt = text.indexOf("INSERT INTO updates");
+    assert.ok(verifyAt !== -1 && insertAt !== -1 && verifyAt < insertAt);
+    assert.equal(text.includes("pkcs8"), false);
+    assert.equal(text.includes("private.key"), false);
     assert.equal(text.includes("operator.key"), false);
     assert.equal(text.includes("CLOUDFLARE_API_TOKEN"), false);
     assert.equal(text.includes("console."), false);
+    assert.equal(text.includes("UPDATE audit_log"), false);
+    assert.equal(text.includes("DELETE FROM audit_log"), false);
+    assert.equal(text.includes("/publish"), false);
   });
 });

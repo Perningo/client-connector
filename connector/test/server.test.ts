@@ -4,6 +4,7 @@ import { describe, test } from "node:test";
 import { sha256Hex } from "../src/auth";
 import worker from "../src/index";
 import { itemHashMaterial, updateHashMaterial } from "../src/text";
+import { makeSigner } from "./signer";
 import { asD1, openDb } from "./sqlite";
 
 const CHIEF_TOKEN = "chief-token-chief-token-chief-token-1234";
@@ -25,16 +26,27 @@ async function seed() {
       ('chief', '${chiefHash}', '2026-12-07T00:00:00.000Z', NULL),
       ('claude', '${claudeHash}', '2026-12-07T00:00:00.000Z', NULL);
   `);
-  const material = updateHashMaterial("1.0.0", "Plain summary", "The approver reads this text and decides.");
+  const signer = await makeSigner();
+  db.prepare(`INSERT INTO signing_keys (key_id, public_key, created_at) VALUES (?, ?, ?)`).run(
+    signer.keyId,
+    signer.publicKey,
+    "2026-12-07T00:00:00.000Z",
+  );
+  const summary = "Plain summary";
+  const body = "The approver reads this text and decides.";
+  const material = updateHashMaterial("1.0.0", summary, body);
   const contentHash = hashMaterial(material);
+  const signature = await signer.sign("1.0.0", summary, body, ["chief"]);
   db.prepare(
-    `INSERT INTO updates (id, version, summary, body, content_sha256, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO updates (id, version, summary, body, content_sha256, signature, key_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     "11111111-1111-4111-8111-111111111111",
     "1.0.0",
-    "Plain summary",
-    "The approver reads this text and decides.",
+    summary,
+    body,
     contentHash,
+    signature,
+    signer.keyId,
     "2026-12-07T00:00:00.000Z",
   );
   db.prepare(`INSERT INTO update_targets (update_id, client_id) VALUES (?, ?)`).run(
@@ -55,7 +67,7 @@ async function seed() {
     "22222222-2222-4222-8222-222222222222",
     "chief",
   );
-  return { db, contentHash };
+  return { db, contentHash, signer };
 }
 
 function parseMcp(text: string): { result?: Record<string, unknown>; error?: { message?: string } } {
@@ -109,12 +121,13 @@ describe("connector worker", () => {
     assert.match(missing.www ?? "", /Bearer/);
     const wrong = await post(db, `${CHIEF_TOKEN}x`, { jsonrpc: "2.0", id: 1, method: "tools/list" });
     assert.equal(wrong.status, 401);
-    const count = db.prepare("SELECT COUNT(*) AS n FROM call_log").get() as { n: number };
-    assert.equal(count.n, 0);
+    const logged = JSON.stringify(db.prepare("SELECT client_id, tool, result FROM audit_log").all());
+    assert.equal(logged.includes(CHIEF_TOKEN), false);
+    assert.equal(logged.includes("token_sha256"), false);
   });
 
   test("serves update tools to the client token and hides unsafe rows", async () => {
-    const { db, contentHash } = await seed();
+    const { db, contentHash, signer } = await seed();
     const listed = await post(db, CHIEF_TOKEN, { jsonrpc: "2.0", id: 1, method: "initialize", params: {
       protocolVersion: "2025-11-25",
       capabilities: {},
@@ -142,6 +155,8 @@ describe("connector worker", () => {
     assert.equal(rows.length, 1);
     assert.equal(rows[0]?.id, "11111111-1111-4111-8111-111111111111");
     assert.equal(rows[0]?.hash, contentHash);
+    assert.equal((rows[0] as { keyId?: string }).keyId, signer.keyId);
+    assert.equal(typeof (rows[0] as { signature?: string }).signature, "string");
     assert.equal(JSON.stringify(updates).includes("https://"), false);
 
     const failed = toolJson((await post(db, CHIEF_TOKEN, {
@@ -189,7 +204,8 @@ describe("connector worker", () => {
         arguments: { id: "11111111-1111-4111-8111-111111111111", hash: "ab".repeat(32), status: "applied" },
       },
     })).text);
-    assert.equal(mismatch.error, "hash_mismatch");
+    assert.equal(mismatch.error, "rejected");
+    assert.equal(JSON.stringify(mismatch).includes("11111111"), false);
   });
 
   test("stores a fixed health report and rejects an extra note", async () => {
@@ -248,12 +264,12 @@ describe("connector worker", () => {
 
     const body = "Please review this request.";
     const title = "Weekly request";
-    const hash = hashMaterial(itemHashMaterial("request", title, body));
+    const hash = hashMaterial(itemHashMaterial("request", "chief", title, body));
     const posted = toolJson((await post(db, CLAUDE_TOKEN, {
       jsonrpc: "2.0",
       id: 3,
       method: "tools/call",
-      params: { name: "post_item", arguments: { type: "request", title, body, hash } },
+      params: { name: "post_item", arguments: { type: "request", to: "chief", title, body, hash } },
     })).text);
     assert.equal(posted.ok, true);
 
@@ -299,6 +315,7 @@ describe("connector worker", () => {
         name: "post_item",
         arguments: {
           type: "spec",
+          to: "chief",
           title: "Spec",
           body: "Open https://example.com/secret",
           hash: "cd".repeat(32),
@@ -312,12 +329,13 @@ describe("connector worker", () => {
     assert.equal(stored.n, 1);
   });
 
-  test("a paused client receives 403", async () => {
+  test("a paused client gets the same 401 as a missing token", async () => {
     const { db } = await seed();
     db.exec("UPDATE clients SET paused = 1 WHERE id = 'chief'");
     const response = await post(db, CHIEF_TOKEN, { jsonrpc: "2.0", id: 1, method: "tools/list" });
-    assert.equal(response.status, 403);
-    assert.equal(response.text, "Paused");
+    const missing = await post(db, null, { jsonrpc: "2.0", id: 1, method: "tools/list" });
+    assert.equal(response.status, 401);
+    assert.equal(response.text, missing.text);
   });
 
   test("authenticated requests to other paths are 404", async () => {

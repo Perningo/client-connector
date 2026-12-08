@@ -1,12 +1,15 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import type { D1Like } from "../src/types";
 
 export function openDb(): DatabaseSync {
   const db = new DatabaseSync(":memory:");
-  const sql = readFileSync(fileURLToPath(new URL("../migrations/0001_init.sql", import.meta.url)), "utf8");
-  db.exec(sql);
+  const dir = fileURLToPath(new URL("../migrations/", import.meta.url));
+  for (const name of readdirSync(dir).filter((file) => file.endsWith(".sql")).sort()) {
+    db.exec(readFileSync(join(dir, name), "utf8"));
+  }
   return db;
 }
 
