@@ -1,11 +1,10 @@
 import { audit } from "./audit";
 import { parseBearerToken, sha256Hex } from "./auth";
-import { findClientByTokenHash } from "./db";
+import { findClientByTokenHash, pinSigningKey } from "./db";
 import { ALLOWED_RPC_METHODS, readRpc, rpcToolName, toolsFor } from "./gate";
 import { genericRejected, notFound, sealResponse, sanitizeMcpBody, tooMany, unauthorized, unavailable } from "./http";
 import { allowBucket, allowInMemory, clientIp, CLIENT_MAX, IP_MAX } from "./limit";
 import { createConnectorHandler } from "./mcp";
-import { pinSigningKey } from "./db";
 import { sqlFromD1, type D1Like } from "./types";
 import { MCP_PATH } from "./version";
 
@@ -66,11 +65,16 @@ const worker = {
 
     const db = sqlFromD1(env.DB);
     if (env.SIGNING_KEY_ID && env.SIGNING_PUBLIC_KEY) pinSigningKey(db, env.SIGNING_KEY_ID, env.SIGNING_PUBLIC_KEY);
-    const token = parseBearerToken(request.headers.get("authorization"));
-    if (token === null) return unauthorized();
+    const authorization = request.headers.get("authorization");
+    if (authorization === null || authorization === "") return unauthorized();
+    const token = parseBearerToken(authorization);
+    if (token === null) {
+      await audit(db, "", "auth", "denied");
+      return unauthorized();
+    }
     const client = await findClientByTokenHash(db, await sha256Hex(token));
     if (client === null || client === "invalid" || client.paused) {
-      if (client !== null && client !== "invalid") await audit(db, client.id, "auth", "denied");
+      await audit(db, client !== null && client !== "invalid" ? client.id : "", "auth", "denied");
       return unauthorized();
     }
     if (!(await allowBucket(db, `client:${client.id}`, CLIENT_MAX))) {

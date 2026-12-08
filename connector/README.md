@@ -33,7 +33,7 @@ npx wrangler deploy
 
 There is no Worker secret. The signing private key stays on your computer.
 
-If this Worker is already deployed, run the migration command again before you use the new tools. That adds the mailbox recipient column, signature columns, the audit log, and the rate limit table. Old mailbox rows are marked for chief. Old updates have no signature and will not be shown until you publish them again.
+If this Worker is already deployed, run the migration command again before you use the new tools. That adds the mailbox recipient column, signature columns, the audit log, the rate limit table, and the audit hash chain. Old mailbox rows are marked for chief. Old updates have no signature and will not be shown until you publish them again.
 
 ## Keys and clients
 
@@ -47,17 +47,17 @@ npm run connector -- mint-token --id chief --out-file ./chief.token --remote
 npm run connector -- mint-token --id claude --out-file ./claude.token --remote
 ```
 
-keygen writes the keypair in /workspace/secure on Linux, or in your user profile on Windows, with file mode 600. Pass --out to use another folder. On Windows you will see a warning that file mode is not enough by itself. The command prints the key id and does not print the private key. If you have already run login, the private key file is encrypted with the operator key.
+keygen writes the keypair in /workspace/secure on Linux, or in your user profile on Windows, with file mode 600. Pass --out to use another folder. On Windows you will see a warning that file mode is not enough by itself. The command prints the key id and does not print the private key. Run login first. keygen refuses to store a plaintext private key.
 
 Copy the key id and the public key into wrangler.jsonc as SIGNING_KEY_ID and SIGNING_PUBLIC_KEY, then deploy again. The Worker trusts only that pinned key. A key written only into D1 is ignored.
 
-mint-token writes the token to the file you name and does not print it. Save that file in a password manager. The database stores only a hash.
+mint-token writes the token to a new file and does not print it. It refuses a path that already exists or is a symlink, and it creates the file with mode 600. Save that file in a password manager. The database stores only a hash.
 
 ```bash
 npm run connector -- publish --version 1.0.0 --summary "Plain English summary." --body-file ./update.txt --client chief --remote
 ```
 
-publish signs the update on this computer and writes it to D1. The Worker shows it only when the signature matches the pinned key. An older version is not shown again after a newer one was applied.
+publish signs the update on this computer and writes it to D1. The signature covers the update id and a sequence number from the version. Copying that signature onto another id does not verify. Updates signed before this change do not verify either, so publish them again. The Worker shows the update only when the signature matches the pinned key. An older version is not shown again after a newer one was applied. Bots should also keep their own version floor, because deleting acknowledgement rows can show an older signed update again.
 
 ## What to give a bot
 
@@ -71,7 +71,7 @@ Transport is Streamable HTTP. Auth is a bearer token, not OAuth. Use that bot's 
 
 A wrong token, a missing token, and a paused client all get 401 with the same text. Only POST /mcp is served. Every other path gets 404.
 
-Commands use the practice database unless you pass --remote.
+Every command prints [local] or [REMOTE] on the first line. Commands use the practice database unless you pass --remote. --remote fails when CLOUDFLARE_API_TOKEN or CLOUDFLARE_ACCOUNT_ID is missing.
 
 ## Tools
 

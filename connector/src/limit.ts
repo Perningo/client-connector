@@ -35,53 +35,50 @@ export function clientIp(request: Request): string {
   return "unknown";
 }
 
-interface CounterRow {
-  window_start: number;
-  count: number;
-  prev_window: number;
-  prev_count: number;
+function bindNamed(sql: string, values: Record<string, string | number>): { text: string; params: Array<string | number> } {
+  const params: Array<string | number> = [];
+  const text = sql.replace(/:([a-zA-Z]+)/g, (_match, name: string) => {
+    const value = values[name];
+    if (value === undefined) throw new Error(`Missing SQL value ${name}`);
+    params.push(value);
+    return "?";
+  });
+  return { text, params };
 }
+
+const UPSERT = `
+INSERT INTO rate_counters (bucket, window_start, count, prev_window, prev_count, last_ok)
+VALUES (:bucket, :start, 1, :prevStart, 0, 1)
+ON CONFLICT(bucket) DO UPDATE SET
+  prev_count = CASE
+    WHEN rate_counters.window_start = :start THEN rate_counters.prev_count
+    WHEN rate_counters.window_start = :prevStart THEN rate_counters.count
+    ELSE 0 END,
+  prev_window = CASE
+    WHEN rate_counters.window_start = :start THEN rate_counters.prev_window
+    ELSE rate_counters.window_start END,
+  last_ok = CASE
+    WHEN rate_counters.window_start = :start AND ((:weight * rate_counters.prev_count) + rate_counters.count) < :max THEN 1
+    WHEN rate_counters.window_start = :start THEN 0
+    WHEN rate_counters.window_start = :prevStart AND (:weight * rate_counters.count) < :max THEN 1
+    WHEN rate_counters.window_start = :prevStart THEN 0
+    ELSE 1 END,
+  count = CASE
+    WHEN rate_counters.window_start = :start AND ((:weight * rate_counters.prev_count) + rate_counters.count) < :max THEN rate_counters.count + 1
+    WHEN rate_counters.window_start = :start THEN rate_counters.count
+    WHEN rate_counters.window_start = :prevStart AND (:weight * rate_counters.count) < :max THEN 1
+    WHEN rate_counters.window_start = :prevStart THEN 0
+    ELSE 1 END,
+  window_start = :start
+RETURNING last_ok`;
 
 export async function allowBucket(db: Sql, bucket: string, max: number, now = Date.now()): Promise<boolean> {
   const start = windowStart(now);
-  const row = await db.first<CounterRow>(
-    `SELECT window_start, count, prev_window, prev_count FROM rate_counters WHERE bucket = ?`,
-    [bucket],
-  );
-  let window = start;
-  let count = 0;
-  let prevWindow = start - WINDOW_MS;
-  let prevCount = 0;
-  if (row && row.window_start === start) {
-    window = row.window_start;
-    count = row.count;
-    prevWindow = row.prev_window;
-    prevCount = row.prev_count;
-  } else if (row && row.window_start === start - WINDOW_MS) {
-    prevWindow = row.window_start;
-    prevCount = row.count;
-  } else if (row && row.window_start < start) {
-    prevCount = 0;
-  } else if (row) {
-    window = row.window_start;
-    count = row.count;
-    prevWindow = row.prev_window;
-    prevCount = row.prev_count;
-  }
-  const elapsed = Math.min(WINDOW_MS, Math.max(0, now - window));
+  const elapsed = Math.min(WINDOW_MS, Math.max(0, now - start));
   const weight = (WINDOW_MS - elapsed) / WINDOW_MS;
-  if (prevCount * weight + count >= max) return false;
-  count += 1;
-  await db.run(
-    `INSERT INTO rate_counters (bucket, window_start, count, prev_window, prev_count) VALUES (?, ?, ?, ?, ?)
-     ON CONFLICT(bucket) DO UPDATE SET
-       window_start = excluded.window_start,
-       count = excluded.count,
-       prev_window = excluded.prev_window,
-       prev_count = excluded.prev_count`,
-    [bucket, window, count, prevWindow, prevCount],
-  );
-  return true;
+  const bound = bindNamed(UPSERT, { bucket, start, prevStart: start - WINDOW_MS, weight, max });
+  const rows = await db.all<{ last_ok: number }>(bound.text, bound.params);
+  return rows[0]?.last_ok === 1;
 }
 
 const memoryHits = new Map<string, number[]>();

@@ -11,8 +11,8 @@ export async function makeSigner() {
   return {
     keyId,
     publicKey,
-    async sign(version: string, summary: string, body: string, clientIds: string[]): Promise<string> {
-      const message = new TextEncoder().encode(updateSignMaterial(version, summary, body, clientIds));
+    async sign(version: string, summary: string, body: string, clientIds: string[], id: string): Promise<string> {
+      const message = new TextEncoder().encode(updateSignMaterial(version, summary, body, clientIds, id));
       const signature = new Uint8Array(await crypto.subtle.sign("Ed25519", pair.privateKey, message));
       return bytesToBase64(signature);
     },

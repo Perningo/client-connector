@@ -38,7 +38,8 @@ async function seed() {
   const body = "The approver reads this text and decides.";
   const material = updateHashMaterial("1.0.0", summary, body);
   const contentHash = hashMaterial(material);
-  const signature = await signer.sign("1.0.0", summary, body, ["chief"]);
+  const updateId = "11111111-1111-4111-8111-111111111111";
+  const signature = await signer.sign("1.0.0", summary, body, ["chief"], updateId);
   db.prepare(
     `INSERT INTO updates (id, version, summary, body, content_sha256, signature, key_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
@@ -128,9 +129,15 @@ describe("connector worker", () => {
     assert.match(missing.www ?? "", /Bearer/);
     const wrong = await post(db, `${CHIEF_TOKEN}x`, { jsonrpc: "2.0", id: 1, method: "tools/list" });
     assert.equal(wrong.status, 401);
-    const logged = JSON.stringify(db.prepare("SELECT client_id, tool, result FROM audit_log").all());
-    assert.equal(logged.includes(CHIEF_TOKEN), false);
-    assert.equal(logged.includes("token_sha256"), false);
+    const logged = db.prepare("SELECT client_id, tool, result FROM audit_log").all();
+    const dumped = JSON.stringify(logged);
+    assert.equal(dumped.includes(CHIEF_TOKEN), false);
+    assert.equal(dumped.includes("token_sha256"), false);
+    assert.equal(logged.length, 1);
+    const row = logged[0] as { client_id: string; tool: string; result: string };
+    assert.equal(row.client_id, "-");
+    assert.equal(row.tool, "auth");
+    assert.equal(row.result, "denied");
   });
 
   test("serves update tools to the client token and hides unsafe rows", async () => {

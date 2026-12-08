@@ -20,6 +20,7 @@ export interface D1Like {
 }
 
 export interface Sql {
+  source: object;
   all<T>(sql: string, params?: unknown[]): Promise<T[]>;
   first<T>(sql: string, params?: unknown[]): Promise<T | null>;
   run(sql: string, params?: unknown[]): Promise<void>;
@@ -35,6 +36,7 @@ export function allowsMailbox(access: Access): boolean {
 
 export function sqlFromD1(db: D1Like): Sql {
   return {
+    source: db,
     async all<T>(sql: string, params: unknown[] = []): Promise<T[]> {
       const result = await db.prepare(sql).bind(...params).all();
       return (result.results ?? []) as T[];

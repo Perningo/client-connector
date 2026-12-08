@@ -3,6 +3,7 @@ import type { HealthReport } from "./health";
 import { updateSignMaterial, verifySignature } from "./sign";
 import {
   CLIENT_ID_PATTERN,
+  UUID_PATTERN,
   VERSION_PATTERN,
   checkLine,
   checkText,
@@ -183,7 +184,11 @@ export async function listApprovedUpdates(db: Sql, clientId: string): Promise<Pu
       [row.id],
     );
     const clientIds = targets.map((target) => target.client_id);
-    const signed = await verifySignature(pin.publicKey, row.signature, updateSignMaterial(row.version, row.summary, row.body, clientIds));
+    const signed = await verifySignature(
+      pin.publicKey,
+      row.signature,
+      updateSignMaterial(row.version, row.summary, row.body, clientIds, row.id),
+    );
     if (!signed) continue;
     updates.push({
       id: row.id,
@@ -199,6 +204,7 @@ export async function listApprovedUpdates(db: Sql, clientId: string): Promise<Pu
 }
 
 export interface SignedUpdateInput {
+  id: string;
   version: string;
   summary: string;
   body: string;
@@ -212,7 +218,7 @@ export async function storeSignedUpdate(
   db: Sql,
   input: SignedUpdateInput,
 ): Promise<{ ok: true; id: string } | { ok: false; error: "rejected" | "unknown_key" | "bad_signature" | "not_found" }> {
-  if (!VERSION_PATTERN.test(input.version)) return { ok: false, error: "rejected" };
+  if (!UUID_PATTERN.test(input.id) || !VERSION_PATTERN.test(input.version)) return { ok: false, error: "rejected" };
   if (input.clientIds.length === 0 || input.clientIds.length > 20) return { ok: false, error: "rejected" };
   if (new Set(input.clientIds).size !== input.clientIds.length) return { ok: false, error: "rejected" };
   if (input.clientIds.some((id) => !CLIENT_ID_PATTERN.test(id))) return { ok: false, error: "rejected" };
@@ -225,7 +231,11 @@ export async function storeSignedUpdate(
   const key = await db.first<{ public_key: string }>(`SELECT public_key FROM signing_keys WHERE key_id = ?`, [input.keyId]);
   if (key === null) return { ok: false, error: "unknown_key" };
   const trustKey = pin && sameText(pin.keyId, input.keyId) ? pin.publicKey : key.public_key;
-  const signed = await verifySignature(trustKey, input.signature, updateSignMaterial(input.version, input.summary, input.body, input.clientIds));
+  const signed = await verifySignature(
+    trustKey,
+    input.signature,
+    updateSignMaterial(input.version, input.summary, input.body, input.clientIds, input.id),
+  );
   if (!signed) return { ok: false, error: "bad_signature" };
   for (const clientId of input.clientIds) {
     const client = await db.first<{ access: string; paused: number }>(`SELECT access, paused FROM clients WHERE id = ?`, [clientId]);
@@ -233,16 +243,15 @@ export async function storeSignedUpdate(
       return { ok: false, error: "not_found" };
     }
   }
-  const id = crypto.randomUUID();
   const createdAt = new Date().toISOString();
   await db.run(
     `INSERT INTO updates (id, version, summary, body, content_sha256, signature, key_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-    [id, input.version, input.summary, input.body, actualHash, input.signature, input.keyId, createdAt],
+    [input.id, input.version, input.summary, input.body, actualHash, input.signature, input.keyId, createdAt],
   );
   for (const clientId of input.clientIds) {
-    await db.run(`INSERT INTO update_targets (update_id, client_id) VALUES (?, ?)`, [id, clientId]);
+    await db.run(`INSERT INTO update_targets (update_id, client_id) VALUES (?, ?)`, [input.id, clientId]);
   }
-  return { ok: true, id };
+  return { ok: true, id: input.id };
 }
 
 export async function acknowledgeUpdate(
@@ -267,7 +276,11 @@ export async function acknowledgeUpdate(
   const targets = await db.all<{ client_id: string }>(`SELECT client_id FROM update_targets WHERE update_id = ?`, [row.id]);
   const pin = pinnedFor(db);
   if (!pin || !sameText(row.key_id, pin.keyId) || !sameText(row.public_key, pin.publicKey)) return "rejected";
-  const signedOk = await verifySignature(pin.publicKey, row.signature, updateSignMaterial(row.version, row.summary, row.body, targets.map((target) => target.client_id)));
+  const signedOk = await verifySignature(
+    pin.publicKey,
+    row.signature,
+    updateSignMaterial(row.version, row.summary, row.body, targets.map((target) => target.client_id), row.id),
+  );
   if (!signedOk) return "rejected";
   const prior = await db.first<{ n: number }>(
     `SELECT COUNT(*) AS n FROM update_acks WHERE update_id = ? AND client_id = ? AND status = ?`,
@@ -304,13 +317,6 @@ export async function postItem(
   if (client.id !== OPERATOR_ID && item.to !== OPERATOR_ID) return "rejected";
   const recipient = await db.first<{ access: string; paused: number }>(`SELECT access, paused FROM clients WHERE id = ?`, [item.to]);
   if (recipient === null || recipient.paused !== 0 || !allowsMailbox(recipient.access as ClientRecord["access"])) return "rejected";
-  const unread = await db.first<{ n: number }>(
-    `SELECT COUNT(*) AS n FROM mailbox_items m
-     WHERE m.author_id = ? AND m.recipient_id = ?
-       AND NOT EXISTS (SELECT 1 FROM mailbox_acks a WHERE a.item_id = m.id AND a.client_id = m.recipient_id)`,
-    [client.id, item.to],
-  );
-  if ((unread?.n ?? 0) >= PER_SENDER_CAP) return "rejected";
   const kind = item.type === "code" ? "code" : "note";
   if (checkLine(kind, item.title) !== null || checkText(kind, item.body) !== null) return "rejected";
   const material = itemHashMaterial(item.type, item.to, item.title, item.body);
@@ -318,11 +324,18 @@ export async function postItem(
   const actual = await sha256Hex(material);
   if (!timingSafeEqualHex(item.hash, actual)) return "rejected";
   const id = crypto.randomUUID();
-  await db.run(
-    `INSERT INTO mailbox_items (id, author_id, recipient_id, type, title, body, content_sha256, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-    [id, client.id, item.to, item.type, item.title, item.body, actual, new Date().toISOString()],
+  const stored = await db.all<{ id: string }>(
+    `INSERT INTO mailbox_items (id, author_id, recipient_id, type, title, body, content_sha256, created_at)
+     SELECT ?, ?, ?, ?, ?, ?, ?, ?
+     WHERE (
+       SELECT COUNT(*) FROM mailbox_items m
+       WHERE m.author_id = ? AND m.recipient_id = ?
+         AND NOT EXISTS (SELECT 1 FROM mailbox_acks a WHERE a.item_id = m.id AND a.client_id = m.recipient_id)
+     ) < ?
+     RETURNING id`,
+    [id, client.id, item.to, item.type, item.title, item.body, actual, new Date().toISOString(), client.id, item.to, PER_SENDER_CAP],
   );
-  return id;
+  return stored[0]?.id ?? "rejected";
 }
 
 export async function listUnreadItems(db: Sql, clientId: string): Promise<PublicItem[]> {

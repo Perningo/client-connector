@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
-import { chmod, mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { chmod, mkdir, open, readFile, stat, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { operatorKeyPath } from "./operator-key";
@@ -35,7 +36,7 @@ async function operatorAes(): Promise<Awaited<ReturnType<typeof crypto.subtle.im
 
 async function sealPrivate(bytes: Uint8Array): Promise<string> {
   const key = await operatorAes();
-  if (!key) return bytesToBase64(bytes);
+  if (!key) throw new Error("Run login before keygen so the private key is not stored in plaintext.");
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const cipher = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, asBuffer(bytes)));
   const packed = new Uint8Array(iv.length + cipher.length);
@@ -45,7 +46,7 @@ async function sealPrivate(bytes: Uint8Array): Promise<string> {
 }
 
 async function openPrivate(stored: string): Promise<Uint8Array | null> {
-  if (!stored.startsWith("enc1:")) return base64ToBytes(stored);
+  if (!stored.startsWith("enc1:")) return null;
   const key = await operatorAes();
   if (!key) return null;
   const packed = base64ToBytes(stored.slice(5));
@@ -106,16 +107,35 @@ export async function readPublicKey(dir: string): Promise<{ keyId: string; publi
   return { keyId, publicKey };
 }
 
+export async function writeTokenFile(path: string, contents: string): Promise<void> {
+  let handle: Awaited<ReturnType<typeof open>>;
+  try {
+    handle = await open(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+  } catch (error) {
+    const code = (error as { code?: string }).code;
+    if (code === "EEXIST" || code === "ELOOP") {
+      throw new Error("Refusing to write the token because that path already exists.");
+    }
+    throw error;
+  }
+  try {
+    await handle.writeFile(contents, "utf8");
+    await handle.chmod(0o600);
+  } finally {
+    await handle.close();
+  }
+}
+
 export async function signUpdate(
   dir: string,
-  input: { version: string; summary: string; body: string; clientIds: string[] },
+  input: { id: string; version: string; summary: string; body: string; clientIds: string[] },
 ): Promise<{ keyId: string; signature: string }> {
   const { keyId } = await readPublicKey(dir);
   const privateStored = (await readFile(join(dir, PRIVATE_FILE), "utf8")).trim();
   const privateBytes = await openPrivate(privateStored);
   if (privateBytes === null) throw new Error("The private key file is not a valid key.");
   const privateKey = await crypto.subtle.importKey("pkcs8", asBuffer(privateBytes), { name: "Ed25519" }, false, ["sign"]);
-  const message = updateSignMaterial(input.version, input.summary, input.body, input.clientIds);
+  const message = updateSignMaterial(input.version, input.summary, input.body, input.clientIds, input.id);
   const signature = new Uint8Array(await crypto.subtle.sign("Ed25519", privateKey, new TextEncoder().encode(message)));
   return { keyId, signature: bytesToBase64(signature) };
 }

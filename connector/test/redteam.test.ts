@@ -37,9 +37,10 @@ async function post(sql: ReturnType<typeof sqlFromD1>, from: ClientRecord, to: s
 
 async function publish(sql: ReturnType<typeof sqlFromD1>, signer: Awaited<ReturnType<typeof makeSigner>>, version: string, body: string) {
   const summary = "Summary.";
+  const id = crypto.randomUUID();
   const res = await storeSignedUpdate(sql, {
-    version, summary, body, hash: await sha256Hex(updateHashMaterial(version, summary, body)), clientIds: ["upd"],
-    signature: await signer.sign(version, summary, body, ["upd"]), keyId: signer.keyId,
+    id, version, summary, body, hash: await sha256Hex(updateHashMaterial(version, summary, body)), clientIds: ["upd"],
+    signature: await signer.sign(version, summary, body, ["upd"], id), keyId: signer.keyId,
   });
   assert.equal(res.ok, true);
   return res.ok ? res.id : "";
@@ -74,6 +75,10 @@ describe("red team: updates", () => {
              INSERT INTO update_targets (update_id, client_id) VALUES ('99999999-9999-4999-8999-999999999999', 'upd');`);
     const served = await listApprovedUpdates(sql, "upd");
     assert.equal(served.length, 0, `replayed ${served.map((u) => u.version).join(",")} after 1.0.2 was applied`);
+    db.exec(`DELETE FROM update_acks`);
+    const restored = await listApprovedUpdates(sql, "upd");
+    assert.equal(restored.some((item) => item.id === "99999999-9999-4999-8999-999999999999"), false);
+    assert.equal(restored.some((item) => item.id === oldId), true);
   });
 
   test("RT-03 small-order (identity) public keys are rejected before WebCrypto", async () => {

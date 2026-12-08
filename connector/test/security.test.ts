@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { mkdtemp, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, test } from "node:test";
-import { formatClientLine, generateKeypair } from "../cli/keys";
+import { formatClientLine, generateKeypair, writeTokenFile } from "../cli/keys";
 import { LIST_CLIENTS_SQL } from "../cli/statements";
 import worker from "../src/index";
 import { pinSigningKey } from "../src/db";
@@ -86,6 +86,7 @@ describe("lockdown", () => {
     const body = "Readable text for the approver.";
     const hash = await sha256Hex(`${version}\n${summary}\n${body}`);
     const bad = await storeSignedUpdate(sql, {
+      id: "55555555-5555-4555-8555-555555555555",
       version,
       summary,
       body,
@@ -95,8 +96,10 @@ describe("lockdown", () => {
       keyId: signer.keyId,
     });
     assert.equal(bad.ok, false);
-    const signature = await signer.sign(version, summary, body, ["chief"]);
+    const updateId = "44444444-4444-4444-8444-444444444444";
+    const signature = await signer.sign(version, summary, body, ["chief"], updateId);
     const good = await storeSignedUpdate(sql, {
+      id: updateId,
       version,
       summary,
       body,
@@ -114,7 +117,7 @@ describe("lockdown", () => {
     assert.equal(updates.length, 1);
     assert.equal(updates[0]?.version, "1.0.0");
     assert.equal(updates[0]?.keyId, signer.keyId);
-    assert.equal(await verifySignature(signer.publicKey, signature, updateSignMaterial(version, summary, body, ["chief"])), true);
+    assert.equal(await verifySignature(signer.publicKey, signature, updateSignMaterial(version, summary, body, ["chief"], updateId)), true);
   });
 
   test("mailbox items addressed to one client are hidden from the others", async () => {
@@ -133,7 +136,7 @@ describe("lockdown", () => {
     const claude = { id: "claude", access: "mailbox" as const, paused: false, botLabels: [], routineIds: [], connectorIds: [] };
     const other = { id: "other", access: "mailbox" as const, paused: false, botLabels: [], routineIds: [], connectorIds: [] };
     const title = "Note";
-    const text = "Data only. <script>no</script>";
+    const text = "Data only. Keep this note.";
     const hash = await sha256Hex(itemHashMaterial("request", "chief", title, text));
     const id = await postItem(sql, claude, { type: "request", to: "chief", title, body: text, hash });
     assert.match(id, /^[0-9a-f-]{36}$/);
@@ -178,17 +181,80 @@ describe("operator commands", () => {
 
   test("keygen writes mode 600 files and does not return the private key", async () => {
     const dir = await mkdtemp(join(tmpdir(), "client-connector-keys-"));
+    const previous = process.env.CLIENT_CONNECTOR_OPERATOR_KEY_FILE;
+    process.env.CLIENT_CONNECTOR_OPERATOR_KEY_FILE = join(dir, "operator.key");
     try {
-      const created = await generateKeypair(dir);
+      await assert.rejects(() => generateKeypair(join(dir, "keys")), /login/);
+      const { randomBytes } = await import("node:crypto");
+      await writeFile(join(dir, "operator.key"), randomBytes(32), { mode: 0o600 });
+      const created = await generateKeypair(join(dir, "keys"));
       assert.equal(created.created, true);
       assert.match(created.keyId, /^[0-9a-f]{64}$/);
       for (const name of ["private.key", "public.key", "key.id"]) {
-        const info = await stat(join(dir, name));
+        const info = await stat(join(dir, "keys", name));
         assert.equal(info.mode & 0o077, 0);
       }
-      const again = await generateKeypair(dir);
+      const stored = await readFile(join(dir, "keys", "private.key"), "utf8");
+      assert.match(stored, /^enc1:/);
+      const again = await generateKeypair(join(dir, "keys"));
       assert.equal(again.created, false);
       assert.equal(again.keyId, created.keyId);
+    } finally {
+      if (previous === undefined) delete process.env.CLIENT_CONNECTOR_OPERATOR_KEY_FILE;
+      else process.env.CLIENT_CONNECTOR_OPERATOR_KEY_FILE = previous;
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("every command names local or remote, and remote mode needs Cloudflare variables", async () => {
+    const { spawn } = await import("node:child_process");
+    const tsx = join(process.cwd(), "node_modules/tsx/dist/cli.mjs");
+    const env = { ...process.env };
+    delete env.CLOUDFLARE_API_TOKEN;
+    delete env.CLOUDFLARE_ACCOUNT_ID;
+    const run = (args: string[]) =>
+      new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve) => {
+        const child = spawn(process.execPath, [tsx, "cli/main.ts", ...args], { cwd: process.cwd(), env });
+        let stdout = "";
+        let stderr = "";
+        child.stdout.setEncoding("utf8");
+        child.stderr.setEncoding("utf8");
+        child.stdout.on("data", (chunk) => {
+          stdout += chunk;
+        });
+        child.stderr.on("data", (chunk) => {
+          stderr += chunk;
+        });
+        child.on("exit", (code) => resolve({ code, stdout, stderr }));
+      });
+    const help = await run(["help"]);
+    assert.equal(help.code, 0);
+    assert.match(help.stdout, /^\[local\]\n/);
+    const remote = await run(["revoke-token", "--id", "bob", "--remote"]);
+    assert.equal(remote.code, 1);
+    assert.match(remote.stdout, /^\[REMOTE\]\n/);
+    assert.match(remote.stderr, /CLOUDFLARE_API_TOKEN/);
+    assert.equal(remote.stderr.includes("wrangler"), false);
+  });
+
+  test("mint-token files are created mode 600 and refuse existing paths", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "client-connector-token-"));
+    try {
+      const precious = join(dir, "precious");
+      await writeFile(precious, "keep\n", { mode: 0o644 });
+      const link = join(dir, "out.env");
+      await symlink(precious, link);
+      await assert.rejects(() => writeTokenFile(link, "TOKEN=fake\n"), /exists/);
+      assert.equal(await readFile(precious, "utf8"), "keep\n");
+      const existing = join(dir, "existing.env");
+      await writeFile(existing, "old\n", { mode: 0o644 });
+      await assert.rejects(() => writeTokenFile(existing, "TOKEN=fake\n"), /exists/);
+      assert.equal(await readFile(existing, "utf8"), "old\n");
+      assert.equal((await stat(existing)).mode & 0o777, 0o644);
+      const fresh = join(dir, "new.env");
+      await writeTokenFile(fresh, "TOKEN=fake\n");
+      assert.equal((await stat(fresh)).mode & 0o077, 0);
+      assert.equal(await readFile(fresh, "utf8"), "TOKEN=fake\n");
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

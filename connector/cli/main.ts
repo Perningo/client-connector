@@ -1,10 +1,10 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { lstat, readFile } from "node:fs/promises";
 import { sha256Hex } from "../src/auth";
 import { verifySignature, updateSignMaterial } from "../src/sign";
 import { many, one, parseArgs } from "./args";
 import { executeSql, type D1Call } from "./d1";
-import { defaultKeyDir, formatClientLine, generateKeypair, readPublicKey, signUpdate } from "./keys";
+import { defaultKeyDir, formatClientLine, generateKeypair, readPublicKey, signUpdate, writeTokenFile } from "./keys";
 import { ensureOperatorKey, requireOperatorKey } from "./operator-key";
 import {
   ACKS_SQL,
@@ -39,11 +39,23 @@ const HELP = `Usage
   connector acks [--local]
   connector health [--local]
 
---local uses the practice database on this computer. Live commands use remote D1 and need CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID.
+--local uses the practice database on this computer. --remote uses live D1 and needs CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID.
+Every command prints [local] or [REMOTE] first.
 The operator key and the signing private key stay on this computer.`;
 
 function callFrom(args: { local: boolean; persistTo?: string }): D1Call {
   return { local: args.local, persistTo: args.persistTo };
+}
+
+function targetLine(remote: boolean): string {
+  return remote ? "[REMOTE]" : "[local]";
+}
+
+function requireRemoteEnv(remote: boolean): void {
+  if (!remote) return;
+  if (!process.env.CLOUDFLARE_API_TOKEN || !process.env.CLOUDFLARE_ACCOUNT_ID) {
+    throw new Error("CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID are required for --remote.");
+  }
 }
 
 function rows(results: unknown[][]): Record<string, unknown>[] {
@@ -53,10 +65,12 @@ function rows(results: unknown[][]): Record<string, unknown>[] {
 
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
+  console.log(targetLine(args.remote));
   if (args.command === "help" || args.flags.has("help")) {
     console.log(HELP);
     return;
   }
+  requireRemoteEnv(args.remote);
   if (args.command === "login") {
     const result = await ensureOperatorKey();
     console.log(
@@ -170,12 +184,17 @@ async function main(): Promise<void> {
     if (existing.length === 0) throw new Error("No client with that id.");
     const outFile = one(args.flags, "out-file");
     if (outFile === undefined) throw new Error("mint-token needs --out-file so the token is not printed.");
+    try {
+      await lstat(outFile);
+      throw new Error("Refusing to write the token because that path already exists.");
+    } catch (error) {
+      if (error instanceof Error && error.message.startsWith("Refusing to write")) throw error;
+      if ((error as { code?: string }).code !== "ENOENT") throw error;
+    }
     const token = randomBytes(32).toString("base64url");
     const at = new Date().toISOString();
     await executeSql(mintTokenSql({ clientId, tokenHash: await sha256Hex(token), at }), call);
-    const { writeFile, chmod } = await import("node:fs/promises");
-    await writeFile(outFile, `TOKEN=${token}\n`, { mode: 0o600 });
-    await chmod(outFile, 0o600);
+    await writeTokenFile(outFile, `TOKEN=${token}\n`);
     console.log(`Token for ${clientId} written to ${outFile}.`);
     return;
   }
@@ -207,7 +226,9 @@ async function main(): Promise<void> {
       if (row.access !== "updates" && row.access !== "both") throw new Error(`${clientId} cannot receive updates.`);
       if (Number(row.paused) !== 0) throw new Error(`${clientId} is paused.`);
     }
+    const updateId = randomUUID();
     const signed = await signUpdate(keyDir, {
+      id: updateId,
       version: prepared.version,
       summary: prepared.summary,
       body: prepared.body,
@@ -219,10 +240,9 @@ async function main(): Promise<void> {
     const valid = await verifySignature(
       publicKey,
       signed.signature,
-      updateSignMaterial(prepared.version, prepared.summary, prepared.body, clientIds),
+      updateSignMaterial(prepared.version, prepared.summary, prepared.body, clientIds, updateId),
     );
     if (!valid) throw new Error("The update was rejected.");
-    const updateId = randomUUID();
     await executeSql(
       publishSql({
         id: updateId,
