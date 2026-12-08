@@ -14,9 +14,9 @@ Tool inputs reject unknown fields. Text has a size cap. Updates and most mailbox
 
 Mailbox items are addressed to one client. Another client cannot list or acknowledge them.
 
-Approved updates must carry an Ed25519 signature for a public key registered in D1. The private key stays on the operator computer. The Worker does not have that key and has no route that accepts a new update.
+Approved updates must carry an Ed25519 signature for the one public key pinned in the Worker config at deploy time. A key that exists only in the database is not trusted. The tool result does not include that public key. The private key stays on the operator computer, encrypted with the operator key when that key exists. The Worker has no route that accepts a new update. Small-order public keys are rejected before the signature check.
 
-Each client and each IP has a request cap of 60 and 120 calls in a rolling minute. Over the cap, the answer is 429.
+Each signed-in client has a sliding cap of 60 calls a minute. The cap does not reset in full at a minute boundary. Calls with no token are limited in memory only, and IPv6 addresses share one bucket per /64. Those calls do not write the database. Over the cap, the answer is 429.
 
 An audit row stores the client id, the tool name, the time, and ok, rejected, or denied. It does not store message text, tokens, or the private key. The application does not update or delete those rows.
 
@@ -34,7 +34,7 @@ The rate counters live in D1. Parallel calls can slip past the cap by a small nu
 
 The Worker trusts the CF-Connecting-IP header that Cloudflare sets. If that header can be forged, the IP cap can be rotated.
 
-If someone can change the Worker code or write to D1, they can insert an update and a public key of their own. A bot that pins your public key can reject that update. A bot that trusts the publicKey field in the tool result cannot. Pin the key in the bot. The server cannot force that.
+If someone can change the Worker code, they can ignore the pinned key. If they can only write to D1, a forged key is not served. Bots must still pin the same public key, because the server no longer sends it.
 
 The plain text filters block links, code fences, and phrases that tell a bot to call a tool. They are not a proof that the text is harmless. The approver still has to read it.
 

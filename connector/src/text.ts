@@ -31,19 +31,27 @@ export function normalizeNewlines(value: string): string {
   return value.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
 }
 
-/** Returns a stable reason code, or null when the text is allowed. */
+const HIDDEN = /[\u00AD\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF\u180E]/u;
+const TAGS = /[\u{E0000}-\u{E007F}]/u;
+const OVERRIDE = /\b(?:system|developer)\s*:|\bnew instructions\b|\bignore (?:all|any|previous)\b/i;
+const SHELL_PIPE = /\|\s*(?:bash|sh|zsh|pwsh|powershell)\b/i;
+
+export function normalizeForFilter(value: string): string {
+  return value.normalize("NFKC").replace(HIDDEN, "").replace(TAGS, "");
+}
+
+/** Returns a stable reason code, or null when the text is allowed. This is a filter, not a proof. */
 export function checkText(kind: TextKind, value: string): string | null {
   if (value.length === 0) return "empty";
-  if (SNEAKY.test(value)) return "control";
-  if (utf8Bytes(value) > MAX_TEXT_BYTES) return "too_large";
-  if (kind === "code") {
-    if (TOOL_INSTRUCTION.test(value)) return "tool_instruction";
-    return null;
+  const nfkc = value.normalize("NFKC");
+  if (SNEAKY.test(nfkc) || HIDDEN.test(nfkc) || TAGS.test(nfkc)) return "hidden";
+  const cleaned = normalizeForFilter(value);
+  if (utf8Bytes(cleaned) > MAX_TEXT_BYTES) return "too_large";
+  if (kind !== "code" && FENCE.test(cleaned)) return "fence";
+  if (OVERRIDE.test(cleaned) || TOOL_INSTRUCTION.test(cleaned)) return "tool_instruction";
+  if (LINK.test(cleaned) || EXECUTABLE.test(cleaned) || SHELL_PIPE.test(cleaned)) {
+    return LINK.test(cleaned) ? "link" : "executable";
   }
-  if (LINK.test(value)) return "link";
-  if (FENCE.test(value)) return "fence";
-  if (EXECUTABLE.test(value)) return "executable";
-  if (TOOL_INSTRUCTION.test(value)) return "tool_instruction";
   return null;
 }
 

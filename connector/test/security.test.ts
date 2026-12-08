@@ -8,6 +8,7 @@ import { describe, test } from "node:test";
 import { formatClientLine, generateKeypair } from "../cli/keys";
 import { LIST_CLIENTS_SQL } from "../cli/statements";
 import worker from "../src/index";
+import { pinSigningKey } from "../src/db";
 import { allowBucket, windowStart, CLIENT_MAX } from "../src/limit";
 import { verifySignature, updateSignMaterial } from "../src/sign";
 import { sqlFromD1 } from "../src/types";
@@ -61,7 +62,8 @@ describe("lockdown", () => {
     const sql = sqlFromD1(asD1(db));
     assert.equal(await allowBucket(sql, "ip:unknown", 1, 0), true);
     assert.equal(await allowBucket(sql, "ip:unknown", 1, 1), false);
-    assert.equal(await allowBucket(sql, "ip:unknown", 1, 60_000), true);
+    assert.equal(await allowBucket(sql, "ip:unknown", 1, 60_000), false);
+    assert.equal(await allowBucket(sql, "ip:unknown", 1, 120_000), true);
   });
 
   test("an unsigned update is not returned and a bad signature is not stored", async () => {
@@ -75,8 +77,9 @@ describe("lockdown", () => {
     db.prepare(
       `INSERT INTO clients (id, access, paused, bot_labels, routine_ids, connector_ids, created_at) VALUES ('chief', 'updates', 0, '["chief"]', '[]', '[]', '2026-12-08T00:00:00.000Z')`,
     ).run();
-    const { storeSignedUpdate, listApprovedUpdates } = await import("../src/db");
+    const { storeSignedUpdate, listApprovedUpdates, pinSigningKey: pin } = await import("../src/db");
     const sql = sqlFromD1(asD1(db));
+    pin(sql, signer.keyId, signer.publicKey);
     const { sha256Hex } = await import("../src/auth");
     const version = "1.0.0";
     const summary = "Plain summary";

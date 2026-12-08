@@ -51,8 +51,14 @@ export function sealResponse(response: Response): Response {
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
 
+function safeRpcId(id: unknown): string | number | null {
+  if (typeof id === "number" && Number.isSafeInteger(id)) return id;
+  if (typeof id === "string" && id.length <= 64 && !id.includes("\n") && !id.includes("\r")) return id;
+  return null;
+}
+
 export function genericRejected(id: unknown): Response {
-  const body = JSON.stringify({ jsonrpc: "2.0", id: id ?? null, error: { code: -32600, message: "rejected" } });
+  const body = JSON.stringify({ jsonrpc: "2.0", id: safeRpcId(id), error: { code: -32600, message: "rejected" } });
   const headers = new Headers({ "content-type": "application/json; charset=utf-8" });
   applySecurityHeaders(headers);
   return new Response(body, { status: 200, headers });
@@ -62,7 +68,7 @@ function genericPayload(value: unknown): unknown {
   if (typeof value !== "object" || value === null) return value;
   const record = value as Record<string, unknown>;
   if (record.error && typeof record.error === "object") {
-    const id = "id" in record ? record.id : null;
+    const id = "id" in record ? safeRpcId(record.id) : null;
     return { jsonrpc: "2.0", id, error: { code: -32600, message: "rejected" } };
   }
   const result = record.result;

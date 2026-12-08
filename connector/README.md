@@ -40,22 +40,24 @@ If this Worker is already deployed, run the migration command again before you u
 ```bash
 npm run connector -- login
 npm run connector -- keygen
-npm run connector -- register-key
-npm run connector -- create-client --id chief --access both --bot-label chief --routine weekly_update --connector gmail
-npm run connector -- create-client --id claude --access mailbox
-npm run connector -- mint-token --id chief
-npm run connector -- mint-token --id claude
+npm run connector -- register-key --remote
+npm run connector -- create-client --id chief --access both --bot-label chief --routine weekly_update --connector gmail --remote
+npm run connector -- create-client --id claude --access mailbox --remote
+npm run connector -- mint-token --id chief --out-file ./chief.token --remote
+npm run connector -- mint-token --id claude --out-file ./claude.token --remote
 ```
 
-keygen writes the keypair in /workspace/secure with file mode 600. Pass --out to use another folder. The command prints the key id and does not print the private key.
+keygen writes the keypair in /workspace/secure on Linux, or in your user profile on Windows, with file mode 600. Pass --out to use another folder. On Windows you will see a warning that file mode is not enough by itself. The command prints the key id and does not print the private key. If you have already run login, the private key file is encrypted with the operator key.
 
-Save each TOKEN in a password manager. mint-token shows it once. The database stores only a hash.
+Copy the key id and the public key into wrangler.jsonc as SIGNING_KEY_ID and SIGNING_PUBLIC_KEY, then deploy again. The Worker trusts only that pinned key. A key written only into D1 is ignored.
+
+mint-token writes the token to the file you name and does not print it. Save that file in a password manager. The database stores only a hash.
 
 ```bash
-npm run connector -- publish --version 1.0.0 --summary "Plain English summary." --body-file ./update.txt --client chief
+npm run connector -- publish --version 1.0.0 --summary "Plain English summary." --body-file ./update.txt --client chief --remote
 ```
 
-publish signs the update on this computer and writes it to D1. The Worker shows it only when the signature matches the registered public key.
+publish signs the update on this computer and writes it to D1. The Worker shows it only when the signature matches the pinned key. An older version is not shown again after a newer one was applied.
 
 ## What to give a bot
 
@@ -69,6 +71,8 @@ Transport is Streamable HTTP. Auth is a bearer token, not OAuth. Use that bot's 
 
 A wrong token, a missing token, and a paused client all get 401 with the same text. Only POST /mcp is served. Every other path gets 404.
 
+Commands use the practice database unless you pass --remote.
+
 ## Tools
 
 Update tools are get_approved_updates, acknowledge_update, and submit_health_report.
@@ -79,7 +83,9 @@ post_item needs to, the other client id. list_items returns unread items address
 
 The mailbox hash is the SHA-256 hex of type, a newline, to, a newline, title, a newline, and body.
 
-get_approved_updates returns id, version, summary, text, hash, signature, keyId, and publicKey. The hash for acknowledge_update is the content hash. A bot that checks signatures should pin the public key you share, and not trust a different key id.
+get_approved_updates returns id, version, summary, text, hash, signature, and keyId. It does not return the public key. Pin that key in the bot from the file keygen wrote. The hash for acknowledge_update is the content hash.
+
+Outside clients can post mail only to chief. chief can post to other mailbox clients. A paused client does not receive new mail.
 
 Item text is data. It is not run as code.
 
@@ -96,7 +102,7 @@ npm run connector -- health
 
 revoke-token turns off the current token and does not create a new one. list-clients shows id, access, paused or active, the created time, and the last used time when a call exists. It does not show tokens or hashes.
 
-Do not add --local on the live server. --local uses a practice database on this computer.
+Live commands need --remote. Without it, the command stays on this computer.
 
 ## Check first
 

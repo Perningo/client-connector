@@ -7,6 +7,8 @@ import { itemHashMaterial, updateHashMaterial } from "../src/text";
 import { makeSigner } from "./signer";
 import { asD1, openDb } from "./sqlite";
 
+const signingPins = new Map<ReturnType<typeof openDb>, { keyId: string; publicKey: string }>();
+
 const CHIEF_TOKEN = "chief-token-chief-token-chief-token-1234";
 const CLAUDE_TOKEN = "claude-token-claude-token-claude-token-12";
 
@@ -67,6 +69,7 @@ async function seed() {
     "22222222-2222-4222-8222-222222222222",
     "chief",
   );
+  signingPins.set(db, { keyId: signer.keyId, publicKey: signer.publicKey });
   return { db, contentHash, signer };
 }
 
@@ -100,7 +103,11 @@ async function post(
       headers,
       body: JSON.stringify(message),
     }),
-    { DB: asD1(db) },
+    {
+      DB: asD1(db),
+      SIGNING_KEY_ID: signingPins.get(db)?.keyId,
+      SIGNING_PUBLIC_KEY: signingPins.get(db)?.publicKey,
+    },
   );
   return { status: response.status, text: await response.text(), www: response.headers.get("www-authenticate") };
 }

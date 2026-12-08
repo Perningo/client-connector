@@ -4,7 +4,7 @@ import { sha256Hex } from "../src/auth";
 import { verifySignature, updateSignMaterial } from "../src/sign";
 import { many, one, parseArgs } from "./args";
 import { executeSql, type D1Call } from "./d1";
-import { DEFAULT_KEY_DIR, formatClientLine, generateKeypair, readPublicKey, signUpdate } from "./keys";
+import { defaultKeyDir, formatClientLine, generateKeypair, readPublicKey, signUpdate } from "./keys";
 import { ensureOperatorKey, requireOperatorKey } from "./operator-key";
 import {
   ACKS_SQL,
@@ -78,7 +78,7 @@ async function main(): Promise<void> {
     args.command === "unpause";
   const id = needsId ? requireClientId(one(args.flags, "id")) : undefined;
 
-  const keyDir = one(args.flags, "out") ?? DEFAULT_KEY_DIR;
+  const keyDir = one(args.flags, "out") ?? defaultKeyDir();
 
   if (args.command === "keygen") {
     const result = await generateKeypair(keyDir);
@@ -168,12 +168,15 @@ async function main(): Promise<void> {
     const clientId = requireClientId(id);
     const existing = rows(await executeSql(selectClientSql(clientId), call));
     if (existing.length === 0) throw new Error("No client with that id.");
+    const outFile = one(args.flags, "out-file");
+    if (outFile === undefined) throw new Error("mint-token needs --out-file so the token is not printed.");
     const token = randomBytes(32).toString("base64url");
     const at = new Date().toISOString();
     await executeSql(mintTokenSql({ clientId, tokenHash: await sha256Hex(token), at }), call);
-    console.log("# Shown once. Put this token in the connector. It cannot be shown again.");
-    console.log(`CLIENT=${clientId}`);
-    console.log(`TOKEN=${token}`);
+    const { writeFile, chmod } = await import("node:fs/promises");
+    await writeFile(outFile, `TOKEN=${token}\n`, { mode: 0o600 });
+    await chmod(outFile, 0o600);
+    console.log(`Token for ${clientId} written to ${outFile}.`);
     return;
   }
 

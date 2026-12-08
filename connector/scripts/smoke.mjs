@@ -117,15 +117,21 @@ try {
     "gmail",
   ]));
   await run(process.execPath, connectorArgs(["create-client", "--id", "claude", "--access", "mailbox"]));
-  const chiefOut = await run(process.execPath, connectorArgs(["mint-token", "--id", "chief"]));
-  const claudeOut = await run(process.execPath, connectorArgs(["mint-token", "--id", "claude"]));
-  const chiefToken = /^TOKEN=(.+)$/m.exec(chiefOut)?.[1];
-  const claudeToken = /^TOKEN=(.+)$/m.exec(claudeOut)?.[1];
+  const chiefFile = join(home, "chief.token");
+  const claudeFile = join(home, "claude.token");
+  await run(process.execPath, connectorArgs(["mint-token", "--id", "chief", "--out-file", chiefFile]));
+  await run(process.execPath, connectorArgs(["mint-token", "--id", "claude", "--out-file", claudeFile]));
+  const { readFile } = await import("node:fs/promises");
+  const chiefToken = /^TOKEN=(.+)$/m.exec(await readFile(chiefFile, "utf8"))?.[1];
+  const claudeToken = /^TOKEN=(.+)$/m.exec(await readFile(claudeFile, "utf8"))?.[1];
   if (!chiefToken || !claudeToken) throw new Error("mint-token did not print a token");
 
   const keyDir = join(home, "keys");
   await run(process.execPath, [tsx, "cli/main.ts", "keygen", "--out", keyDir]);
   await run(process.execPath, connectorArgs(["register-key", "--out", keyDir]));
+  const { readFile: readKeyFile } = await import("node:fs/promises");
+  const signingKeyId = (await readKeyFile(join(keyDir, "key.id"), "utf8")).trim();
+  const signingPublicKey = (await readKeyFile(join(keyDir, "public.key"), "utf8")).trim();
   const summary = "Plain English summary.";
   const body = "The approver reads this text and decides.";
   await writeFile(bodyFile, body);
@@ -155,6 +161,10 @@ try {
     "9241",
     "--persist-to",
     persist,
+    "--var",
+    `SIGNING_KEY_ID:${signingKeyId}`,
+    "--var",
+    `SIGNING_PUBLIC_KEY:${signingPublicKey}`,
     "--show-interactive-dev-session",
     "false",
     "--log-level",

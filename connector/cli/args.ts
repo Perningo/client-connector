@@ -2,6 +2,7 @@ export interface ParsedArgs {
   command: string;
   flags: Map<string, string[]>;
   local: boolean;
+  remote: boolean;
   persistTo?: string;
 }
 
@@ -10,13 +11,20 @@ const BOOLEANS = new Set(["local", "help"]);
 export function parseArgs(argv: string[]): ParsedArgs {
   const command = argv[0] ?? "help";
   const flags = new Map<string, string[]>();
-  let local = false;
+  let local = true;
+  let remote = false;
   let persistTo: string | undefined;
   for (let i = 1; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === undefined) continue;
     if (arg === "--local") {
       local = true;
+      remote = false;
+      continue;
+    }
+    if (arg === "--remote") {
+      remote = true;
+      local = false;
       continue;
     }
     if (arg === "--help" || arg === "-h") {
@@ -40,7 +48,7 @@ export function parseArgs(argv: string[]): ParsedArgs {
     existing.push(value);
     flags.set(name, existing);
   }
-  return { command, flags, local, persistTo };
+  return { command, flags, local, remote, persistTo };
 }
 
 export function one(flags: Map<string, string[]>, name: string): string | undefined {

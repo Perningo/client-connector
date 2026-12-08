@@ -3,13 +3,18 @@ import { parseBearerToken, sha256Hex } from "./auth";
 import { findClientByTokenHash } from "./db";
 import { ALLOWED_RPC_METHODS, readRpc, rpcToolName, toolsFor } from "./gate";
 import { genericRejected, notFound, sealResponse, sanitizeMcpBody, tooMany, unauthorized, unavailable } from "./http";
-import { allowBucket, clientIp, CLIENT_MAX, IP_MAX } from "./limit";
+import { allowBucket, allowInMemory, clientIp, CLIENT_MAX, IP_MAX } from "./limit";
 import { createConnectorHandler } from "./mcp";
+import { pinSigningKey } from "./db";
 import { sqlFromD1, type D1Like } from "./types";
 import { MCP_PATH } from "./version";
 
+const MAX_BODY = 16_384;
+
 export interface Env {
   DB?: D1Like;
+  SIGNING_KEY_ID?: string;
+  SIGNING_PUBLIC_KEY?: string;
 }
 
 function storageReady(db: D1Like | undefined): db is D1Like {
@@ -21,31 +26,60 @@ function jsonContentType(request: Request): boolean {
   return value.startsWith("application/json");
 }
 
+async function readLimited(request: Request): Promise<string | null> {
+  const declared = Number(request.headers.get("content-length") ?? "");
+  if (Number.isFinite(declared) && declared > MAX_BODY) return null;
+  if (!request.body) return "";
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!value) continue;
+    total += value.byteLength;
+    if (total > MAX_BODY) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(value);
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(merged);
+}
+
 const worker = {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     if (request.method !== "POST" || url.pathname !== MCP_PATH) return notFound();
     if (!jsonContentType(request)) return notFound();
+    const ip = clientIp(request);
+    if (!allowInMemory(`ip:${ip}`, IP_MAX)) return tooMany();
+    const raw = await readLimited(request);
+    if (raw === null) return notFound();
     if (!storageReady(env.DB)) return unavailable();
 
     const db = sqlFromD1(env.DB);
-    const ip = clientIp(request);
-    if (!(await allowBucket(db, `ip:${ip}`, IP_MAX))) return tooMany();
-
+    if (env.SIGNING_KEY_ID && env.SIGNING_PUBLIC_KEY) pinSigningKey(db, env.SIGNING_KEY_ID, env.SIGNING_PUBLIC_KEY);
     const token = parseBearerToken(request.headers.get("authorization"));
-    if (token === null) {
-      await audit(db, "", "auth", "denied");
-      return unauthorized();
-    }
+    if (token === null) return unauthorized();
     const client = await findClientByTokenHash(db, await sha256Hex(token));
     if (client === null || client === "invalid" || client.paused) {
-      await audit(db, client !== null && client !== "invalid" ? client.id : "", "auth", "denied");
+      if (client !== null && client !== "invalid") await audit(db, client.id, "auth", "denied");
       return unauthorized();
     }
-    if (!(await allowBucket(db, `client:${client.id}`, CLIENT_MAX))) return tooMany();
+    if (!(await allowBucket(db, `client:${client.id}`, CLIENT_MAX))) {
+      await audit(db, client.id, "auth", "denied");
+      return tooMany();
+    }
 
-    const raw = await request.text();
-    const message = readRpc(raw);
+    const rawBody = raw;
+    const message = readRpc(rawBody);
     const method = typeof message?.method === "string" ? message.method : "";
     if (message === null || !ALLOWED_RPC_METHODS.has(method)) {
       await audit(db, client.id, "rpc", "rejected");
@@ -60,7 +94,7 @@ const worker = {
     const forwarded = new Request(request.url, {
       method: "POST",
       headers: request.headers,
-      body: raw,
+      body: rawBody,
     });
     const response = sealResponse(await createConnectorHandler(db, client).fetch(forwarded));
     const body = sanitizeMcpBody(await response.text(), response.headers.get("content-type"));
