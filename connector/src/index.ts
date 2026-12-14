@@ -10,29 +10,15 @@ import { MCP_PATH } from "./version";
 
 const MAX_BODY = 16_384;
 
-export interface RateLimiter {
-  limit(options: { key: string }): Promise<{ success: boolean }>;
-}
+export { RateLimitCounter } from "./do-limit";
+import { withinDoLimit, type RateLimitNamespace } from "./do-limit";
 
 export interface Env {
   DB?: D1Like;
   SIGNING_KEY_ID?: string;
   SIGNING_PUBLIC_KEY?: string;
-  /** Edge rate limits (Workers Rate Limiting binding). Optional: skipped when not bound. */
-  IP_RATE_LIMITER?: RateLimiter;
-  TOKEN_RATE_LIMITER?: RateLimiter;
-}
-
-/** Returns false when the limiter says the key is over its limit. A missing limiter allows the request. */
-async function withinEdgeLimit(limiter: RateLimiter | undefined, key: string): Promise<boolean> {
-  if (limiter === undefined || typeof limiter.limit !== "function") return true;
-  try {
-    const { success } = await limiter.limit({ key });
-    return success !== false;
-  } catch {
-    // The limiter failing must not take the connector down; the D1 limits still apply.
-    return true;
-  }
+  /** Durable Object rate limiter, one object per client IP or token hash. Optional: skipped when not bound. */
+  RATE_LIMITER?: RateLimitNamespace;
 }
 
 function storageReady(db: D1Like | undefined): db is D1Like {
@@ -77,7 +63,7 @@ const worker = {
     if (request.method !== "POST" || url.pathname !== MCP_PATH) return notFound();
     if (!jsonContentType(request)) return notFound();
     const ip = clientIp(request);
-    if (!(await withinEdgeLimit(env.IP_RATE_LIMITER, `ip:${ip}`))) return tooMany();
+    if (!(await withinDoLimit(env.RATE_LIMITER, `ip:${ip}`))) return tooMany();
     if (!allowInMemory(`ip:${ip}`, IP_MAX)) return tooMany();
     const raw = await readLimited(request);
     if (raw === null) return notFound();
@@ -88,7 +74,7 @@ const worker = {
     const authorization = request.headers.get("authorization");
     if (authorization === null || authorization === "") return unauthorized();
     const token = parseBearerToken(authorization);
-    if (token !== null && !(await withinEdgeLimit(env.TOKEN_RATE_LIMITER, `token:${await sha256Hex(token)}`))) {
+    if (token !== null && !(await withinDoLimit(env.RATE_LIMITER, `token:${await sha256Hex(token)}`))) {
       return tooMany();
     }
     if (token === null) {
