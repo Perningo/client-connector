@@ -4,7 +4,6 @@ import type { Sql } from "./types";
 
 const TOOL_PATTERN = /^[a-z0-9_/-]{1,64}$/;
 const RESULTS = new Set(["ok", "rejected", "denied"]);
-const heads = new WeakMap<object, string>();
 
 export async function audit(db: Sql, clientId: string, tool: string, result: "ok" | "rejected" | "denied"): Promise<void> {
   const client = clientId === "" ? "-" : clientId;
