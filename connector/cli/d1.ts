@@ -14,6 +14,15 @@ export interface D1Call {
   persistTo?: string;
 }
 
+/** True when every statement is a SELECT, so the call only reads. */
+export function isReadOnlySql(sql: string): boolean {
+  const parts = sql
+    .split(";")
+    .map((part) => part.trim())
+    .filter((part) => part !== "");
+  return parts.length > 0 && parts.every((part) => /^select\b/i.test(part));
+}
+
 export async function executeSql(sql: string, call: D1Call): Promise<unknown[][]> {
   const dir = await mkdtemp(join(tmpdir(), "client-connector-sql-"));
   const file = join(dir, "statement.sql");
@@ -31,8 +40,10 @@ export async function executeSql(sql: string, call: D1Call): Promise<unknown[][]
       call.local ? "--local" : "--remote",
       "--json",
       "--yes",
-      "--file",
-      file,
+      // Remote --file imports the SQL and prints only a summary, not the rows.
+      // Remote reads therefore go through --command, which returns the rows.
+      // Local runs and remote writes keep --file.
+      ...(!call.local && isReadOnlySql(sql) ? ["--command", sql] : ["--file", file]),
     ];
     if (call.local && call.persistTo !== undefined) args.push("--persist-to", call.persistTo);
     let stdout = "";
