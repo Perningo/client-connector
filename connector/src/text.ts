@@ -10,9 +10,28 @@ const FENCE = /```/;
 const EXECUTABLE = /(^|\n)\s*(?:\$\s*)?(?:curl|wget|bash|sh|powershell|python3?|node|npm|pip)\b|\beval\s*\(|\bexec\s*\(|#!\/|\b(?:npm|pip)\s+install\b/i;
 const TOOL_INSTRUCTION =
   /get_approved_updates|acknowledge_update|submit_health_report|post_item|list_items|acknowledge_item|tools\/call|\bignore (?:all|any|previous)\b|\bnew instructions\b|call(?:\s+\w+){0,4}\s+tools?|use(?:\s+\w+){0,3}\s+tools?/i;
+const CODE_EXEC = /\beval\s*\(|\bexec\s*\(|#!\/|\b(?:npm|pip)\s+install\b|\b(?:curl|wget)\b/i;
 const SHELL_PIPE = /\|\s*(?:bash|sh|zsh|pwsh|powershell)\b/i;
-const BAD_CATEGORY = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\p{Cf}\p{Co}\p{Cs}\p{Mn}\p{Me}]/u;
-const URI = /[a-z][a-z0-9+.-]*:\/\/|\b(?:javascript|data|mailto|ftp|ftps|file|ws|wss|blob|vbscript|http|https):|<\s*\/?\s*(?:script|img)\b|<\/|\\\\|(?:^|[\s("'=])\/\/|(?:[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?\.)+[a-z]{2,24}\b|\]\(|\bwww\./i;
+const BAD_CATEGORY = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\p{Cf}\p{Co}\p{Cs}]/u;
+const URI = /[a-z][a-z0-9+.-]*:\/\/|\b(?:javascript|data|mailto|ftp|ftps|file|ws|wss|blob|vbscript|http|https):|<\s*\/?\s*(?:script|img)\b|<\/|\\\\|(?:^|[\s("'=])\/\/|\]\(|\bwww\./i;
+
+// Marks that hide or reorder text, or split a word without being visible.
+const HIDDEN_MARKS = /[\u034F\u061C\u115F\u1160\u17B4\u17B5\u180B-\u180F\u200B-\u200F\u2028-\u202F\u2060-\u206F\u3164\uFE00-\uFE0F\uFEFF\uFFA0\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{E0000}-\u{E0FFF}]/u;
+// Invisible "letters" and blanks.
+const INVISIBLE_LETTER = /[\u2800\u{E0000}-\u{E007F}]/u;
+// Default ignorable and unassigned characters are not normal text.
+const NOT_TEXT = /[\p{Cn}\p{Default_Ignorable_Code_Point}]/u;
+
+const WEB_TLD = new Set("com net org edu gov mil int io ai dev app co me info biz xyz site online tech cloud link live shop store club top icu vip pro page news blog wiki tv cc ly gg gl sh to fm am pm ws la uk de ch at fr it es nl be se no dk fi pl cz ru ua jp cn kr in br au nz ca us eu example test localhost onion".split(" "));
+const DOMAIN = /\b(?:[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?\.)+([a-z]{2,24})\b(\/)?/gi;
+
+function hasBareDomain(value: string): boolean {
+  for (const match of value.matchAll(DOMAIN)) {
+    const tld = (match[1] ?? "").toLowerCase();
+    if (WEB_TLD.has(tld) || match[2] === "/") return true;
+  }
+  return false;
+}
 
 export type TextKind = "update" | "note" | "code";
 
@@ -83,8 +102,12 @@ function skeletonOf(value: string): string | null {
       out += folded;
       continue;
     }
-    const code = char.codePointAt(0) ?? 0;
-    if (char === "\n" || (code >= 0x20 && code <= 0x7e)) {
+    if (char === "\n") {
+      out += char;
+      continue;
+    }
+    if (INVISIBLE_LETTER.test(char) || NOT_TEXT.test(char)) return null;
+    if (/[\p{L}\p{M}\p{N}\p{P}\p{S}\p{Zs}]/u.test(char)) {
       out += char;
       continue;
     }
@@ -101,14 +124,14 @@ export function normalizeForFilter(value: string): string {
 export function checkText(kind: TextKind, value: string): string | null {
   if (value.length === 0) return "empty";
   const nfkc = value.normalize("NFKC");
-  if (BAD_CATEGORY.test(nfkc)) return "hidden";
+  if (BAD_CATEGORY.test(nfkc) || HIDDEN_MARKS.test(nfkc)) return "hidden";
   const cleaned = skeletonOf(nfkc);
   if (cleaned === null) return "hidden";
   if (utf8Bytes(cleaned) > MAX_TEXT_BYTES) return "too_large";
   if (kind !== "code" && FENCE.test(cleaned)) return "fence";
   if (TOOL_INSTRUCTION.test(cleaned)) return "tool_instruction";
-  if (URI.test(cleaned)) return "link";
-  if (EXECUTABLE.test(cleaned) || SHELL_PIPE.test(cleaned)) return "executable";
+  if (URI.test(cleaned) || hasBareDomain(cleaned)) return "link";
+  if ((kind !== "code" && EXECUTABLE.test(cleaned)) || SHELL_PIPE.test(cleaned) || (kind === "code" && CODE_EXEC.test(cleaned))) return "executable";
   return null;
 }
 
