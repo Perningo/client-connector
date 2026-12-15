@@ -81,7 +81,7 @@ export interface RateLimitNamespace {
  * Returns false only when the Durable Object says the key is over its limit.
  * A missing binding or a Durable Object error allows the request (fail open):
  * the D1 per-client cap and the in-memory per-IP cap still apply, and a
- * limiter outage must not lock out Anton's own bots.
+ * limiter outage must not lock out the owner's own bots.
  */
 export async function withinDoLimit(ns: RateLimitNamespace | undefined, key: string): Promise<boolean> {
   if (ns === undefined || typeof ns.idFromName !== "function" || typeof ns.get !== "function") return true;
