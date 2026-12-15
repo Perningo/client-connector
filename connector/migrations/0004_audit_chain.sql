@@ -1,0 +1,11 @@
+ALTER TABLE rate_counters ADD COLUMN last_ok INTEGER NOT NULL DEFAULT 0;
+
+ALTER TABLE audit_log ADD COLUMN prev_hash TEXT NOT NULL DEFAULT '';
+ALTER TABLE audit_log ADD COLUMN row_hash TEXT NOT NULL DEFAULT '';
+
+CREATE TRIGGER audit_chain
+BEFORE INSERT ON audit_log
+WHEN NEW.prev_hash != COALESCE((SELECT row_hash FROM audit_log ORDER BY rowid DESC LIMIT 1), '')
+BEGIN
+  SELECT RAISE(ABORT, 'audit chain');
+END;

@@ -29,7 +29,7 @@ describe("plain text checks", () => {
   test("hashes the version, summary, and body together", async () => {
     const material = updateHashMaterial("1.0.0", "Summary", "Body");
     assert.equal(material, "1.0.0\nSummary\nBody");
-    assert.equal(itemHashMaterial("request", "Title", "Body"), "request\nTitle\nBody");
+    assert.equal(itemHashMaterial("request", "chief", "Title", "Body"), "request\nchief\nTitle\nBody");
     assert.match(await sha256Hex(material), /^[0-9a-f]{64}$/);
   });
 });

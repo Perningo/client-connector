@@ -117,12 +117,21 @@ try {
     "gmail",
   ]));
   await run(process.execPath, connectorArgs(["create-client", "--id", "claude", "--access", "mailbox"]));
-  const chiefOut = await run(process.execPath, connectorArgs(["mint-token", "--id", "chief"]));
-  const claudeOut = await run(process.execPath, connectorArgs(["mint-token", "--id", "claude"]));
-  const chiefToken = /^TOKEN=(.+)$/m.exec(chiefOut)?.[1];
-  const claudeToken = /^TOKEN=(.+)$/m.exec(claudeOut)?.[1];
+  const chiefFile = join(home, "chief.token");
+  const claudeFile = join(home, "claude.token");
+  await run(process.execPath, connectorArgs(["mint-token", "--id", "chief", "--out-file", chiefFile]));
+  await run(process.execPath, connectorArgs(["mint-token", "--id", "claude", "--out-file", claudeFile]));
+  const { readFile } = await import("node:fs/promises");
+  const chiefToken = /^TOKEN=(.+)$/m.exec(await readFile(chiefFile, "utf8"))?.[1];
+  const claudeToken = /^TOKEN=(.+)$/m.exec(await readFile(claudeFile, "utf8"))?.[1];
   if (!chiefToken || !claudeToken) throw new Error("mint-token did not print a token");
 
+  const keyDir = join(home, "keys");
+  await run(process.execPath, [tsx, "cli/main.ts", "keygen", "--out", keyDir]);
+  await run(process.execPath, connectorArgs(["register-key", "--out", keyDir]));
+  const { readFile: readKeyFile } = await import("node:fs/promises");
+  const signingKeyId = (await readKeyFile(join(keyDir, "key.id"), "utf8")).trim();
+  const signingPublicKey = (await readKeyFile(join(keyDir, "public.key"), "utf8")).trim();
   const summary = "Plain English summary.";
   const body = "The approver reads this text and decides.";
   await writeFile(bodyFile, body);
@@ -136,6 +145,8 @@ try {
     bodyFile,
     "--client",
     "chief",
+    "--out",
+    keyDir,
   ]));
 
   child = spawn(process.execPath, [
@@ -150,6 +161,10 @@ try {
     "9241",
     "--persist-to",
     persist,
+    "--var",
+    `SIGNING_KEY_ID:${signingKeyId}`,
+    "--var",
+    `SIGNING_PUBLIC_KEY:${signingPublicKey}`,
     "--show-interactive-dev-session",
     "false",
     "--log-level",
@@ -212,8 +227,15 @@ try {
     params: { name: "get_approved_updates", arguments: {} },
   }, chiefToken)).text);
   const update = updates.updates?.[0];
-  if (update?.version !== "1.0.0" || update.summary !== summary || update.text !== body || typeof update.hash !== "string") {
-    throw new Error(`get_approved_updates failed: ${JSON.stringify(updates)}`);
+  if (
+    update?.version !== "1.0.0" ||
+    update.summary !== summary ||
+    update.text !== body ||
+    typeof update.hash !== "string" ||
+    typeof update.signature !== "string" ||
+    typeof update.keyId !== "string"
+  ) {
+    throw new Error(`get_approved_updates failed: ${JSON.stringify({ version: update?.version, hasSignature: typeof update?.signature })}`);
   }
 
   const health = toolJson((await post("/mcp", {
@@ -273,14 +295,30 @@ try {
 
   const itemTitle = "Weekly request";
   const itemBody = "Please review this request.";
-  const itemHash = createHash("sha256").update(`request\n${itemTitle}\n${itemBody}`).digest("hex");
+  const itemHash = createHash("sha256").update(`request\nchief\n${itemTitle}\n${itemBody}`).digest("hex");
   const posted = toolJson((await post("/mcp", {
     jsonrpc: "2.0",
     id: 9,
     method: "tools/call",
-    params: { name: "post_item", arguments: { type: "request", title: itemTitle, body: itemBody, hash: itemHash } },
+    params: { name: "post_item", arguments: { type: "request", to: "chief", title: itemTitle, body: itemBody, hash: itemHash } },
   }, claudeToken)).text);
   if (posted.ok !== true) throw new Error(`post_item failed: ${JSON.stringify(posted)}`);
+
+  const senderList = toolJson((await post("/mcp", {
+    jsonrpc: "2.0",
+    id: 13,
+    method: "tools/call",
+    params: { name: "list_items" },
+  }, claudeToken)).text);
+  if ((senderList.items ?? []).length !== 0) throw new Error("sender saw an item addressed to someone else");
+
+  const hidden = await fetch(`http://127.0.0.1:${port}/.well-known/oauth-protected-resource`);
+  if (hidden.status !== 404) throw new Error(`expected 404 for .well-known, got ${hidden.status}`);
+
+  const clients = await run(process.execPath, connectorArgs(["list-clients"]));
+  if (clients.includes(chiefToken) || clients.includes(claudeToken) || clients.includes("TOKEN=")) {
+    throw new Error("list-clients printed a token");
+  }
 
   const listed = toolJson((await post("/mcp", {
     jsonrpc: "2.0",
@@ -309,7 +347,7 @@ try {
 
   await run(process.execPath, connectorArgs(["pause", "--id", "chief"]));
   const paused = await post("/mcp", { jsonrpc: "2.0", id: 12, method: "tools/list" }, chiefToken);
-  if (paused.status !== 403) throw new Error(`expected 403 when paused, got ${paused.status}: ${paused.text}`);
+  if (paused.status !== 401) throw new Error(`expected 401 when paused, got ${paused.status}: ${paused.text}`);
 
   console.log("smoke ok: auth, update tools, mailbox tools, and the operator CLI against local D1");
 } finally {

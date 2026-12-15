@@ -4,6 +4,15 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-12-07",
   "workers_dev": true,
+  "vars": {
+    "SIGNING_KEY_ID": "",
+    "SIGNING_PUBLIC_KEY": ""
+  },
+  // Durable Object rate limiter: 60 requests per 60 s sliding window, per client IP and per token hash.
+  "durable_objects": {
+    "bindings": [{ "name": "RATE_LIMITER", "class_name": "RateLimitCounter" }]
+  },
+  "migrations": [{ "tag": "v1-rate-limit", "new_sqlite_classes": ["RateLimitCounter"] }],
   "d1_databases": [
     {
       "binding": "DB",
