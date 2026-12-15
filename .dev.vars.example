@@ -1,0 +1,4 @@
+# Local wrangler dev only. Production uses `wrangler secret put TOKEN_SHA256`.
+# Paste the SHA-256 line from `npm run generate-token`, not the token itself.
+# Do not commit a real hash.
+TOKEN_SHA256=replace-with-the-sha256-hex-from-npm-run-generate-token

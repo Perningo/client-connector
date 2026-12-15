@@ -1,0 +1,14 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "client-connector-probe",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-07",
+  "workers_dev": true,
+  "kv_namespaces": [
+    {
+      "binding": "CHECKS",
+      // Replace this id before the first deploy. `npm run smoke` and `wrangler dev` accept the placeholder.
+      "id": "0123456789abcdef0123456789abcdef"
+    }
+  ]
+}
